@@ -17,6 +17,7 @@ const props = defineProps<{
   translateOn?: boolean;
   sourceLang?: string;
   targetLang?: string;
+  compact?: boolean;
   /** 读屏播报定稿字幕（设置「朗读字幕」） */
   announce?: boolean;
 }>();
@@ -87,10 +88,11 @@ const showJump = computed(() => !followEnd.value && rows.value.length > 0);
   <div class="relative flex min-h-0 flex-1 flex-col">
     <div
       ref="scroller"
+      :class="{ compact }"
       class="relative flex-1 overflow-y-auto px-6 pb-16 pt-7 max-sm:px-4 max-sm:pb-32"
       @scroll="onScroll"
     >
-      <p v-if="!recording && !rows.length" class="empty-hint">{{ emptyHint }}</p>
+      <p v-if="emptyHint && !recording && !rows.length" class="empty-hint">{{ emptyHint }}</p>
 
       <div ref="column" class="caption-column mx-auto w-full">
         <TransitionGroup name="caption" tag="div">
@@ -103,12 +105,12 @@ const showJump = computed(() => !followEnd.value && rows.value.length > 0);
           >
             <time v-if="line.time" class="timeline-time">{{ line.time }}</time>
             <div class="caption-body">
-              <div :lang="textLang(line.lang || sourceLang)" class="caption-source">
+              <div :lang="textLang(line === draft ? sourceLang : line.lang || sourceLang)" class="caption-source">
                 <!-- stablePartial 为 undefined 表示 iOS/Web 不提供稳定前缀元数据：草稿必须保持整段深色，不能去掉这层判断。 -->
                 <template v-if="line === draft"><span>{{ stableText }}</span><span :class="{ tentative: stablePartial !== undefined }">{{ tentativeText }}</span><span class="caret" aria-hidden="true" /></template>
                 <template v-else>{{ line.text }}</template>
               </div>
-              <div v-if="translateOn && line !== draft" :lang="textLang(targetLang)" class="caption-translation">
+              <div v-if="translateOn && line !== draft" :lang="textLang(line.translationLang || targetLang)" class="caption-translation">
                 <Transition name="tr" mode="out-in">
                   <span v-if="line.translation" key="text" :class="{ 'is-partial': line.translationPartial }">{{ line.translation }}</span>
                   <TranslatingDots v-else-if="line.translating" key="dots" class="tr-dots" />
@@ -123,7 +125,7 @@ const showJump = computed(() => !followEnd.value && rows.value.length > 0);
 
     <!-- 读屏区域：视觉隐藏，只追加定稿原文与定稿译文 -->
     <div v-if="announce" class="sr-only" aria-live="polite">
-      <p v-for="a in announcements" :key="a.id" :lang="textLang(a.kind === 'source' ? sourceLang : targetLang)">{{ a.text }}</p>
+      <p v-for="a in announcements" :key="a.id" :lang="textLang(a.lang || (a.kind === 'source' ? sourceLang : targetLang))">{{ a.text }}</p>
     </div>
 
     <Transition name="jump">
@@ -135,6 +137,9 @@ const showJump = computed(() => !followEnd.value && rows.value.length > 0);
 </template>
 
 <style scoped>
+.compact { padding: 12px; }
+.compact .caption-row { flex-wrap: wrap; column-gap: 8px; row-gap: 0; padding-bottom: 16px; }
+.compact .caption-body { flex: 1 1 9rem; }
 .caption-column { max-width: calc(36 * (var(--transcript-size) + 7px)); }
 
 .caption-row { display: flex; gap: 12px; padding-bottom: 26px; }

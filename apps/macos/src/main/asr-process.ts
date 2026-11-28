@@ -41,7 +41,7 @@ parentPort.on('message', (e: { data: MainToAsr }) => {
         pipeline = new TranscriptionPipeline(msg.modelsDir, msg.modelId, msg.language, {
           onSegment: (payload) => post({ type: 'segment', payload }),
           onPartial: (payload) => post({ type: 'partial', payload }),
-        });
+        }, { sentenceAssembly: !msg.faceToFace });
         post({ type: 'ready' });
         break;
       case 'audio':

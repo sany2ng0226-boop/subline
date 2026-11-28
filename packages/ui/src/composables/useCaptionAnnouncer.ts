@@ -4,6 +4,7 @@ import type { TranscriptLine } from './useTranscription';
 export interface Announcement {
   id: number;
   text: string;
+  lang?: string;
   kind: 'source' | 'translation';
 }
 
@@ -27,13 +28,13 @@ export function useCaptionAnnouncer(lines: () => TranscriptLine[], enabled: () =
       const source = `${line.displayId}:s`;
       if (!seen.has(source)) {
         seen.add(source);
-        fresh.push({ id: ++seq, text: line.text, kind: 'source' });
+        fresh.push({ id: ++seq, text: line.text, kind: 'source', ...(line.lang ? { lang: line.lang } : {}) });
       }
       if (line.translation && !line.translationPartial && !line.translating) {
         const translation = `${line.displayId}:t`;
         if (!seen.has(translation)) {
           seen.add(translation);
-          fresh.push({ id: ++seq, text: line.translation, kind: 'translation' });
+          fresh.push({ id: ++seq, text: line.translation, kind: 'translation', ...(line.translationLang ? { lang: line.translationLang } : {}) });
         }
       }
     }

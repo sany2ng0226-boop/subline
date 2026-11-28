@@ -33,6 +33,7 @@ import {
 } from '../composables/useTranscription';
 import AudioLevelMeter from '../components/AudioLevelMeter.vue';
 import TranscriptList from '../components/TranscriptList.vue';
+import FaceToFaceCaptions from '../components/FaceToFaceCaptions.vue';
 import ModelDownloadModal from '../components/ModelDownloadModal.vue';
 import StatusBanner from '../components/StatusBanner.vue';
 import {
@@ -57,13 +58,28 @@ const emit = defineEmits<{ 'open-settings': []; 'open-archive': [] }>();
 declare const __INTERNAL_BUILD__: boolean;
 const internalBuild = typeof __INTERNAL_BUILD__ !== 'undefined' && __INTERNAL_BUILD__;
 const languageSaving = ref(false);
+const supportsFaceToFace = bridge().platform === 'macos';
+const faceToFace = computed(() => supportsFaceToFace && settings.value?.faceToFace === true);
+
+async function toggleFaceToFace(): Promise<void> {
+  const current = settings.value;
+  if (!current || headerLocked.value || preparing.value || awaitingRecord.value) return;
+  languageSaving.value = true;
+  try {
+    await saveSettings({ faceToFace: !faceToFace.value });
+  } catch (error) {
+    errorText.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    languageSaving.value = false;
+  }
+}
 const primaryLanguageOptions = computed(() => [
   { label: t('settings.asrLanguageAuto'), value: 'auto' },
   ...UI_LANGS.map((lang) => ({ label: LANG_LABELS[lang], value: lang })),
 ]);
 async function selectPrimaryLanguage(language: AsrLang): Promise<void> {
   const current = settings.value;
-  if (!current || headerLocked.value || current.asr.language === language) return;
+  if (!current || faceToFace.value || headerLocked.value || current.asr.language === language) return;
   languageSaving.value = true;
   try {
     const compatible = asrModelsFor(language, bridge().platform).some((model) => model.id === current.asr.model);
@@ -275,7 +291,7 @@ const audioSourceTitle = computed(() =>
 );
 function toggleAudioSource(): void {
   const s = settings.value;
-  if (!s || headerLocked.value) return;
+  if (!s || headerLocked.value || faceToFace.value) return;
   void saveSettings({ audioSource: s.audioSource === 'system' ? 'mic' : 'system' });
 }
 
@@ -291,7 +307,7 @@ const mobileMenuOptions = computed<DropdownMixedOption[]>(() => [
           key: 'audio-source',
           label: audioSourceTitle.value,
           icon: () => h(settings.value?.audioSource === 'system' ? MonitorSpeaker : Mic, { size: 16 }),
-          disabled: headerLocked.value,
+          disabled: headerLocked.value || faceToFace.value,
         },
         { type: 'divider', key: 'd0' },
       ] satisfies DropdownMixedOption[])
@@ -581,9 +597,17 @@ function openMicSettings(): void {
         {{ translationNotice || t('status.localPrivate') }}
       </n-tooltip>
 
+      <n-button
+        v-if="supportsFaceToFace"
+        size="small"
+        :type="faceToFace ? 'primary' : 'default'"
+        :aria-pressed="faceToFace"
+        :disabled="headerLocked || preparing || awaitingRecord || translationSaving"
+        @click="toggleFaceToFace"
+      >{{ t('main.faceToFace') }}</n-button>
       <n-switch
         :value="translateOn"
-        :disabled="translationSaving || (recording && bridge().platform !== 'macos') || recordBusy || awaitingRecord || downloadModalOpen"
+        :disabled="faceToFace || translationSaving || (recording && bridge().platform !== 'macos') || recordBusy || awaitingRecord || downloadModalOpen"
         :aria-label="t('settings.translationSection')"
         @update:value="toggleTranslation"
       >
@@ -661,7 +685,7 @@ function openMicSettings(): void {
                 quaternary
                 circle
                 size="small"
-                :disabled="headerLocked"
+                :disabled="headerLocked || faceToFace"
                 :aria-label="audioSourceTitle"
                 @click="toggleAudioSource"
               >
@@ -682,7 +706,7 @@ function openMicSettings(): void {
           :aria-label="t('main.primaryLanguage')"
           :value="settings.asr.language"
           :options="primaryLanguageOptions"
-          :disabled="headerLocked || preparing || awaitingRecord"
+          :disabled="headerLocked || preparing || awaitingRecord || faceToFace"
           @update:value="selectPrimaryLanguage"
         />
         <button
@@ -733,7 +757,19 @@ function openMicSettings(): void {
       </div>
     </div>
 
+    <face-to-face-captions
+      v-if="faceToFace"
+      :lines="lines"
+      :partial="partial"
+      :stable-partial="stablePartial"
+      :draft="draftLine"
+      :recording="recording"
+      :translate-on="translateOn"
+      :target-lang="settings?.translation.targetLang ?? settings?.nativeLang"
+      :announce="settings?.announceCaptions"
+    />
     <transcript-list
+      v-else
       :lines="lines"
       :partial="partial"
       :stable-partial="stablePartial"

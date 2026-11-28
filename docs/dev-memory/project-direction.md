@@ -133,12 +133,14 @@ realtime-translator（曾名 meeting-translator）是用户要分发给他人使
 - **下载体验重构**：**取代上文 2026-07-03「不可关闭的下载态 → 完成自动继续录音；取消即终止」与 2026-07-02「取消下载=翻译开关回退为关闭」**。现为：确认弹窗只征询 → **后台下载**（app 级管理器 `useModelDownloads`，**多模型并行**，进度事件带 kind/id 归属）；「模型管理」页行内进度条 + **取消(✕)**（新桥接契约 `cancelModelDownload`：按模型中止 + 删全部残留，三端实现）；点录音若模型在下 → **进度模态**，可取消本次录音而下载后台继续，下完自动开始录音。共享文件（Silero VAD，每个 ASR 模型都先下）并行去重：同一文件只真正下一路、其余等它完成后按落地/缓存计入。
 - **续传现状（未改）**：三端文件级续传（重触发跳过已下完整文件）、无字节级续传、重开不自动续（用户接受「重新下载 + 弹窗」兜底）。
 
-**反向翻译（母语→上一次的外语，2026-07-07）：**
+**历史：反向翻译（母语→上一次的外语，2026-07-07）：**
 - 需求：识别语言为 **auto** 时，听到母语的段不再「同语言跳过」，而是反向翻译到**上一次识别到的非母语语言**；识别语言为指定语言时理论上不会识别出母语，保持单向翻译（现有跳过逻辑不变）。
 - 实现全落在 `@rt/core` 翻译编排（三端一致）：`planTranslation` 泛化——第 3 参 `nativeLang`→`targetLang`（翻向任意目标，判定逻辑不变），并抽出 `langIdentity(spec,lang)`（yue≠zh 的身份判定复用）。`segment-translation.ts` 新增 `ReverseTranslationContext`（`{ lastForeignLang }`）+ `createReverseTranslationContext()`，`translateFinalizedSegment` 在**任何 await 之前同步**跑 `resolveTargetLang`：外语段→记录 lastForeignLang、正向翻母语；母语段→仅当 `asrLanguage==='auto'` 且有外语历史时目标改为该外语，否则仍以母语为目标（→ 原 skip/script）。
 - 状态载体是**各端桥接持有的模块级单例**（macOS main / web / iOS bridge 各 `const reverseCtx = createReverseTranslationContext()`，随 `asrLanguage`+`reverse` 一起传入）；**外语历史只在本次录音会话内有效**——三端在 `startPipeline` / `pipeline:start` 入口调 `resetReverseTranslationContext(reverseCtx)` 清空，故会话第一句若是母语则无可翻外语、直接不翻。未传 `reverse` 即关闭反向翻译（向后兼容）。
 - 反向目标沿用检测到的源码：目标 en/ja/ko 无 toScript（不会把日文误做简体归一化）；yue 历史时 targetCode 回落 'zh' 但 targetLang 仍 'yue'（云端提示词据之产出粤语），属可接受边角。测试见 `segment-translation.test.ts`。
 - **语种护栏（2026-07-22，用户实测截图定性）**：auto 模式 LID 误判会被反向翻译放大成可见故障——日语段误标 zh（母语）→ 按「zh→上一次外语(ja)」送翻 → 引擎对已是日语的文本原样吐回 → UI 出现「译文=原文」的怪行。修复：`translateFinalizedSegment` 入口先经 `guardAsrLang` 按文字系统做零误伤的确定性修正（含假名→ja、含谚文→ko；纯汉字 zh/ja/yue 无法分辨，保持模型判定），修正后语种统一用于目标解析、外语历史记录与引擎请求。纯汉字段的误判（zh↔ja 汉字句）护栏无法覆盖，属残余风险，长期解法是「语种判定约束到语言对」（backlog）。
+
+**固定语言对的面对面翻译（2026-11-28）：** 两个字幕框按语种分流。对每条定稿，先用文字系统护栏修正识别结果，再用同一源语种决定字幕框与相反语种的翻译目标。每条目标显式传入，首句即可互译，第三种语言保留原文。会话历史和说话人身份都不参与此决策。纯汉字短句仍可能因识别语种错误而进错框。
 
 **Why:** 这些是对话里反复权衡过的方向性结论，避免以后重新讨论或推荐已否决的方案。
 **How to apply:** 后续功能开发不要引入云端 STT、不要再加声纹说话人区分；推荐方案时记得用户的硬性约束是"普通用户开箱即用"。调识别准确率先跑 CER 评测留基线再动参数（`pnpm --filter @rt/macos eval-cer`，见 [asr-eval](asr-eval.md)）；新增 ASR 模型只加一份 `AsrModelSpec`（platforms 按端实测标注）。

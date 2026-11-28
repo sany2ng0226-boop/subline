@@ -20,6 +20,7 @@ const emit = defineEmits<{ close: [] }>();
 const appVersion = bridge().appVersion;
 // 置顶开关：宿主不支持（Web / iOS）时不显示
 const canPin = alwaysOnTopSupported();
+const faceToFace = computed(() => bridge().platform === 'macos' && settings.value?.faceToFace === true);
 const pipelineLocked = computed(() => recording.value || recordBusy.value || modelLoading.value);
 function stopCurrentRecording(): void {
   if (recording.value && !recordBusy.value) toggleRecording();
@@ -161,22 +162,23 @@ onUnmounted(() => {
     <div class="min-h-0 flex-1 overflow-y-auto">
       <div class="mx-auto w-full max-w-[720px] px-5 py-6 sm:px-8">
         <p v-if="pipelineLocked" role="status" class="mb-5 text-sm text-[var(--rt-ink-3)]">{{ t(bridge().platform === 'macos' ? 'settings.recordingLockHintLiveTranslation' : 'settings.recordingLockHint') }}</p>
+        <p v-if="faceToFace" class="mb-5 text-sm text-[var(--rt-ink-3)]">{{ t('settings.faceToFaceHint') }}</p>
         <div class="grid gap-x-6 sm:grid-cols-2">
           <n-form-item :label="t('settings.asrLanguage')">
-            <n-select v-model:value="form.asr.language" :disabled="pipelineLocked" :options="asrLanguageOptions" />
+            <n-select v-model:value="form.asr.language" :disabled="pipelineLocked || faceToFace" :options="asrLanguageOptions" />
           </n-form-item>
           <n-form-item :label="t('settings.targetLang')">
-            <n-select v-model:value="form.targetLang" :disabled="pipelineLocked" :options="languageOptions" />
+            <n-select v-model:value="form.targetLang" :disabled="pipelineLocked || faceToFace" :options="languageOptions" />
           </n-form-item>
         </div>
 
         <section class="mb-6 border-b border-neutral-200 pb-5 dark:border-[#3a3b44]">
           <n-form-item :label="t('settings.asrModel')" :show-feedback="false">
-            <model-picker v-model:value="form.asr.model" kind="asr" :disabled="pipelineLocked" :options="asrModelOptions" />
+            <model-picker v-model:value="form.asr.model" kind="asr" :disabled="pipelineLocked || faceToFace" :options="asrModelOptions" />
           </n-form-item>
         </section>
         <section class="mb-6 border-b border-neutral-200 pb-5 dark:border-[#3a3b44]">
-          <translation-section :form="form" :disabled="pipelineLocked" />
+          <translation-section :form="form" :disabled="pipelineLocked || faceToFace" />
         </section>
 
         <details class="mb-5">

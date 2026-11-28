@@ -9,6 +9,7 @@ export interface TranscriptLine {
   /** Stable view identity survives provisional text becoming a finalized segment. */
   displayId: number;
   lang?: string;
+  translationLang?: ArchiveLine['translationLang'];
   audio?: ArchiveLine['audio'];
   id: number;
   time: string;
@@ -87,7 +88,7 @@ export function registerTranscriptionListeners(): void {
     }
     const line = draftLine.value ?? makeDraft(seg.text);
     Object.assign(line, {
-      id: seg.id, time: fmtTime(seg.start), text: seg.text, lang: seg.lang,
+      id: seg.id, time: fmtTime(seg.start), text: seg.text, lang: seg.lang, translationLang: seg.translationLang,
       ...(seg.nativeTranslation ? { nativeTranslation: { ...seg.nativeTranslation } } : {}),
       ...(seg.recordingId ? { audio: { recordingId: seg.recordingId, start: seg.start, duration: seg.duration } } : {}),
       translation: '', translating: false, failed: false,
@@ -103,6 +104,7 @@ export function registerTranscriptionListeners(): void {
     if (p.text) {
       if (!draftLine.value) draftLine.value = makeDraft(p.text);
       else draftLine.value.text = p.text;
+      draftLine.value.lang = p.lang;
     } else draftLine.value = null;
   });
   bridge().onTranslation((tr) => {
@@ -312,7 +314,8 @@ export function archiveSnapshot() {
   return lines.map(line => ({ time: line.time, text: line.text,
     translation: line.translationPartial ? '' : line.translation,
     ...(line.nativeTranslation ? { nativeTranslation: { ...line.nativeTranslation } } : {}),
-    ...(line.lang ? { lang: line.lang } : {}), ...(line.audio ? { audio: { ...line.audio } } : {}) }));
+    ...(line.lang ? { lang: line.lang } : {}),
+    ...(line.translationLang ? { translationLang: line.translationLang } : {}), ...(line.audio ? { audio: { ...line.audio } } : {}) }));
 }
 
 /** 崩溃暂存用的快照：在归档快照基础上保留每行语言 */
@@ -321,10 +324,11 @@ export function recoverySnapshot(): RecoveredLine[] {
     translation: line.translationPartial ? '' : line.translation,
     ...(line.nativeTranslation ? { nativeTranslation: { ...line.nativeTranslation } } : {}),
     ...(line.audio ? { audio: { ...line.audio } } : {}),
-    ...(line.lang ? { lang: line.lang } : {}) }));
+    ...(line.lang ? { lang: line.lang } : {}),
+    ...(line.translationLang ? { translationLang: line.translationLang } : {}) }));
 }
 
-export interface RecoveredLine { nativeTranslation?: NativeTranslationReference; time: string; text: string; translation: string; lang?: string; audio?: ArchiveLine['audio'] }
+export interface RecoveredLine { nativeTranslation?: NativeTranslationReference; time: string; text: string; translation: string; lang?: string; translationLang?: ArchiveLine['translationLang']; audio?: ArchiveLine['audio'] }
 
 // 恢复行用负 id：新会话的 segment id 从头计数，不能让迟到的译文串到旧行上
 let nextRecoveredId = -2;
@@ -340,6 +344,7 @@ export function restoreLines(saved: RecoveredLine[]): void {
     ...(line.nativeTranslation ? { nativeTranslation: { ...line.nativeTranslation } } : {}),
     ...(line.audio ? { audio: { ...line.audio } } : {}),
     ...(line.lang ? { lang: line.lang } : {}),
+    ...(line.translationLang ? { translationLang: line.translationLang } : {}),
   }));
   lines.unshift(...recovered);
   const restored = recovered.filter((line) => line.nativeTranslation).map((line) => ({

@@ -589,6 +589,7 @@ export class TranscriptionPipeline {
     }
     this.onPartial({
       text: cleanAsrText(this.committedDone + shown),
+      lang: this.lineLang ?? undefined,
       stableText: cleanAsrText(this.committedDone + this.committedInWindow),
     });
 
@@ -606,6 +607,7 @@ export class TranscriptionPipeline {
   private chunkTick(cur: RawDecode, now: number): boolean {
     this.onPartial({
       text: cleanAsrText(this.committedDone + cur.text),
+      lang: this.lineLang ?? undefined,
       stableText: cleanAsrText(this.committedDone),
     });
     if (this.engineHasTimestamps !== true) return false; // fallback：无块提交

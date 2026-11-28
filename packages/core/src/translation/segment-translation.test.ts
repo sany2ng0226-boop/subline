@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { M2M100_SPEC } from './local-spec';
 import {
   createReverseTranslationContext,
+  faceToFaceTranslationTarget,
+  guardAsrLang,
   resetReverseTranslationContext,
   translateFinalizedSegment,
   type SegmentTranslateRequest,
@@ -252,5 +254,24 @@ describe('explicit translation target', () => {
       segment: seg('en', 'Next sentence'), nativeLang: 'zh', targetLang: 'ko', context,
     });
     expect(next.requests[0]).toMatchObject({ targetLang: 'ko', context: [] });
+  });
+});
+
+describe('face-to-face translation', () => {
+  it.each([
+    ['zh', '今天下午见。', 'zh', 'ja'],
+    ['ja', '今日の午後に会いましょう。', 'ja', 'zh'],
+    ['zh', 'よろしくお願いします。', 'ja', 'zh'],
+  ])('routes %s speech from the first utterance', async (detected, text, source, target) => {
+    const lang = guardAsrLang(text, detected);
+    const { requests } = await run({
+      segment: seg(lang, text), nativeLang: 'en', asrLanguage: 'auto',
+      targetLang: faceToFaceTranslationTarget(lang),
+    });
+    expect(requests[0]).toMatchObject({ source, targetLang: target });
+  });
+
+  it('has no target for a language outside the pair', () => {
+    expect(faceToFaceTranslationTarget('en')).toBeUndefined();
   });
 });

@@ -38,8 +38,11 @@ import {
 import {
   LOCAL_TRANSLATION_MODELS,
   DEFAULT_TRANSLATION_MODEL_ID,
+  DEFAULT_ASR_MODEL_ID,
   getTranslationModel,
   translateFinalizedSegment,
+  guardAsrLang,
+  faceToFaceTranslationTarget,
   createReverseTranslationContext,
   resetReverseTranslationContext,
   CloudTranslator,
@@ -198,7 +201,7 @@ function confirmLeave(): Promise<boolean> {
 let asrChild: UtilityProcess | null = null;
 let asrReady: Promise<void> | null = null;
 // 当前存活的 ASR 子进程装载的模型/语言配置：设置保存时据此判断是否需要按新配置重建。
-let asrChildConfig: { modelId: string; language: AsrLang } | null = null;
+let asrChildConfig: { modelId: string; language: AsrLang; faceToFace: boolean } | null = null;
 // 是否处于录音会话（start 进入 running 后为真、stop/子进程退出后为假）。
 // prewarm 冷启动完成时据此判断：会话已由 start 接管（running）则不再发 stopped 覆盖。
 let sessionActive = false;
@@ -239,7 +242,7 @@ const downloadAborts = new Map<string, AbortController>();
 
 // 当前选中的本地翻译模型 spec（引擎为 cloud 或未知本地 id 时无）。
 function currentTranslationSpec(): LocalModelSpec | undefined {
-  const engine = loadSettings().translation.engine;
+  const engine = effectiveSettings().translation.engine;
   return engine === 'cloud' ? undefined : getTranslationModel(engine);
 }
 
@@ -259,8 +262,19 @@ function systemAudioAvailable(): boolean {
  * 对外暴露的设置：系统版本不支持系统音频时把 audioSource 收敛为 'mic'，
  * 与 preload 上报的 audioSources 保持一致（避免 UI 拿到本机不可用的 'system'）。
  */
-function effectiveSettings(): AppSettings {
-  const s = loadSettings();
+function effectiveSettings(s = loadSettings()): AppSettings {
+  if (process.platform === 'darwin' && s.faceToFace) {
+    return {
+      ...s,
+      audioSource: 'mic',
+      asr: { language: 'auto', model: DEFAULT_ASR_MODEL_ID },
+      translation: {
+        ...s.translation,
+        enabled: true,
+        engine: s.translation.engine === 'cloud' ? DEFAULT_TRANSLATION_MODEL_ID : s.translation.engine,
+      },
+    };
+  }
   if (s.audioSource === 'system' && !systemAudioAvailable()) {
     return { ...s, audioSource: 'mic' };
   }
@@ -470,7 +484,7 @@ function startTranslateChild(): TranslateChild {
       sendToRenderer('translation:status', { state: 'error', error: `翻译进程异常退出 (${signal ?? code})` });
     }
   });
-  const t = loadSettings().translation;
+  const t = effectiveSettings().translation;
   proc.send({
     type: 'configure',
     engine: t.engine,
@@ -494,11 +508,11 @@ function reconfigureTranslate(): void {
   translateChild = null;
 }
 
-/** 对一条定稿段做翻译（fire-and-forget），失败不影响转写。目标恒为母语。
+/** 对一条定稿段做翻译（fire-and-forget），失败不影响转写。
  *  编排（是否翻 / pending / 字形归一化 / 错误上报）统一在 @rt/core.translateFinalizedSegment，
  *  与 web/iOS 一致；这里注入的引擎是翻译子进程消息协议的 Promise 封装。 */
-function translateSegment(segment: SegmentPayload): void {
-  const settings = loadSettings();
+function translateSegment(segment: SegmentPayload, settings: AppSettings, faceToFace: boolean): void {
+  if (faceToFace && !segment.translationLang) return;
   // 规划用 spec 按当前引擎查表；云端/未知引擎回落默认本地模型（planTranslation 的 skip/script/toScript
   // 判定与本地模型无关，云端路径只用 targetLang 而非 targetCode，故回落不影响云端译文）。
   const spec =
@@ -509,7 +523,7 @@ function translateSegment(segment: SegmentPayload): void {
     segment,
     enabled: settings.translation.enabled,
     nativeLang: settings.nativeLang,
-    targetLang: settings.translation.targetLang ?? settings.nativeLang,
+    targetLang: segment.translationLang ?? settings.translation.targetLang ?? settings.nativeLang,
     asrLanguage: settings.asr.language,
     reverse: reverseCtx,
     context: settings.translation.engine === 'cloud' ? translationContext : undefined,
@@ -523,8 +537,9 @@ function startAsrChild(): Promise<void> {
   const child = utilityProcess.fork(asrWorkerPath);
   asrChild = child;
   // 按当前设置装载模型/语言，并记录本子进程所用配置（设置变更时据此判断是否需重建）。
-  const asr = loadSettings().asr;
-  asrChildConfig = { modelId: asr.model, language: asr.language };
+  const { asr, faceToFace: conversation } = effectiveSettings();
+  const faceToFace = process.platform === 'darwin' && conversation === true;
+  asrChildConfig = { modelId: asr.model, language: asr.language, faceToFace };
 
   return new Promise<void>((resolve, reject) => {
     let settled = false;
@@ -540,8 +555,13 @@ function startAsrChild(): Promise<void> {
           // 行 id 改写为主进程计数器的值：UI 上屏与译文回填都以它对应
           const payload: SegmentPayload = { ...m.payload, id: nextLineId++,
             ...(activeRecordingId ? { recordingId: activeRecordingId } : {}) };
-          sendToRenderer('pipeline:segment', payload); // 原文立即上屏
-          translateSegment(payload); // 译文异步回填
+          const settings = effectiveSettings();
+          if (faceToFace) {
+            payload.lang = guardAsrLang(payload.text, payload.lang);
+            payload.translationLang = faceToFaceTranslationTarget(payload.lang);
+          }
+          sendToRenderer('pipeline:segment', payload);
+          translateSegment(payload, settings, faceToFace);
           break;
         }
         case 'partial':
@@ -580,7 +600,7 @@ function startAsrChild(): Promise<void> {
         reject(new Error(`识别进程退出 (${code})`));
       }
     });
-    child.postMessage({ type: 'init', modelsDir: MODELS_DIR, modelId: asr.model, language: asr.language,
+    child.postMessage({ type: 'init', modelsDir: MODELS_DIR, modelId: asr.model, language: asr.language, faceToFace,
       ...(asr.model === 'apple-speech' ? { appleHelperPath: appleSpeechHelperPath() } : {}) });
   });
 }
@@ -661,7 +681,7 @@ ipcMain.handle('pipeline:start', async (event): Promise<StartResult> => {
 // pipeline:status 的 stopped 终态收尾解禁。与并发的 pipeline:start 共用 ensureAsr 单飞天然合流。
 // 冷启动失败时子进程的 error 状态会照常上报（用户未操作也能看到提示），随后仍以 stopped 收尾。
 ipcMain.on('pipeline:prewarm', async () => {
-  const asr = loadSettings().asr;
+  const asr = effectiveSettings().asr;
   let ready = asrModelsReady(MODELS_DIR, asr.model);
   if (asr.model === 'apple-speech') {
     try {
@@ -720,7 +740,7 @@ ipcMain.handle('setup:get-status', async (_event, modelId: string): Promise<Setu
   if (modelId === 'apple-speech') {
     try {
       assertAppleSpeechSupported();
-      return { asrReady: (await queryAppleSpeechSetup(appleSpeechHelperPath(), loadSettings().asr.language)).asrReady };
+      return { asrReady: (await queryAppleSpeechSetup(appleSpeechHelperPath(), effectiveSettings().asr.language)).asrReady };
     } catch { return { asrReady: false }; }
   }
   return { asrReady: asrModelsReady(MODELS_DIR, modelId) };
@@ -732,7 +752,7 @@ ipcMain.handle(
     if (modelId === 'apple-speech') {
       try {
         assertAppleSpeechSupported();
-        const result = await queryAppleSpeechSetup(appleSpeechHelperPath(), loadSettings().asr.language, true);
+        const result = await queryAppleSpeechSetup(appleSpeechHelperPath(), effectiveSettings().asr.language, true);
         return result.asrReady ? { ok: true } : { ok: false, error: result.error ?? '此设备不支持所选 Apple 识别语言' };
       } catch (error) { return { ok: false, error: (error as Error).message }; }
     }
@@ -759,7 +779,7 @@ ipcMain.handle(
 
 // 模型管理页：列出各模型（ASR + 翻译）的占用与状态
 ipcMain.handle('models:list', (): ModelInfo[] => {
-  const settings = loadSettings();
+  const settings = effectiveSettings();
   const models: ModelInfo[] = [];
   for (const spec of ASR_MODELS) {
     if (spec.engine === 'appleSpeech') continue;
@@ -811,7 +831,7 @@ function deleteModelFiles(kind: ModelKind, id: string): void {
   } else {
     const spec = getTranslationModel(id);
     if (!spec) throw new Error('未知的翻译模型');
-    if (loadSettings().translation.engine === id) {
+    if (effectiveSettings().translation.engine === id) {
       reconfigureTranslate();
     }
     fs.rmSync(path.join(TRANSLATION_CACHE_DIR, spec.modelId), { recursive: true, force: true });
@@ -994,13 +1014,16 @@ const shortcuts = createGlobalShortcuts({
 ipcMain.handle('settings:get', (): AppSettings => effectiveSettings());
 
 ipcMain.handle('settings:save', (_event, next: SettingsPatch): AppSettings => {
-  const previous = loadSettings();
+  const previous = effectiveSettings();
+  if (sessionActive && next.faceToFace !== undefined && next.faceToFace !== !!previous.faceToFace) {
+    throw new Error('Stop recording before changing the conversation mode.');
+  }
   const prev = previous.translation;
   if (sessionActive && !prev.enabled && next.translation?.enabled === true &&
       prev.engine !== 'cloud' && !translationModelCached()) {
     throw new Error('Prepare the selected translation model in Settings first. Recording continues.');
   }
-  const saved = saveSettings(next);
+  const saved = effectiveSettings(saveSettings(next));
   const cur = saved.translation;
   // 只有翻译引擎/云端配置变了才需要重建翻译器；
   // 改主题/字体/母语不应触动翻译器（否则会误触发模型重新加载）
@@ -1018,7 +1041,8 @@ ipcMain.handle('settings:save', (_event, next: SettingsPatch): AppSettings => {
   if (engineChanged) {
     reconfigureTranslate();
   }
-  if ((prev.targetLang ?? previous.nativeLang) !== (cur.targetLang ?? saved.nativeLang)) {
+  if (previous.faceToFace !== saved.faceToFace ||
+      (prev.targetLang ?? previous.nativeLang) !== (cur.targetLang ?? saved.nativeLang)) {
     translationQueue.cancelWaiting();
     translationContext.reset();
     resetReverseTranslationContext(reverseCtx);
@@ -1027,7 +1051,8 @@ ipcMain.handle('settings:save', (_event, next: SettingsPatch): AppSettings => {
   // （与翻译器的 reconfigure 同风格；比对存活子进程实际装载的配置，无子进程时无需处理）。
   if (
     asrChildConfig &&
-    (asrChildConfig.modelId !== saved.asr.model || asrChildConfig.language !== saved.asr.language)
+    (asrChildConfig.modelId !== saved.asr.model || asrChildConfig.language !== saved.asr.language ||
+      asrChildConfig.faceToFace !== (process.platform === 'darwin' && saved.faceToFace === true))
   ) {
     reconfigureAsr();
   }
@@ -1048,7 +1073,7 @@ ipcMain.handle('settings:save', (_event, next: SettingsPatch): AppSettings => {
     }
   }
   // 返回收敛后的设置（与 settings:get 一致），保证 UI 拿到本机实际生效的音源。
-  return effectiveSettings();
+  return saved;
 });
 
 // 云端配置连通性测试：主进程用 Node fetch 打一次最小翻译请求（无浏览器 CORS 限制，与实际云翻译
@@ -1188,7 +1213,7 @@ app.whenReady().then(() => {
   }
   // 启动即按「翻译已开 + 本地引擎 + 模型已缓存」预热本地翻译模型，降低首句翻译延迟；
   // 未缓存则不在此下载（首次下载交给翻译模型下载页）。cloud 引擎的预热仍只在设置保存时触发。
-  const t = loadSettings().translation;
+  const t = effectiveSettings().translation;
   if (t.enabled && t.engine !== 'cloud' && translationModelCached()) {
     ensureTranslateChild().proc.send({ type: 'preheat' });
   }

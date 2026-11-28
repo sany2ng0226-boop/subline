@@ -43,6 +43,11 @@ export function guardAsrLang(text: string, lang: string): string {
   return lang;
 }
 
+export function faceToFaceTranslationTarget(lang: string): 'ja' | 'zh' | undefined {
+  if (lang === 'zh') return 'ja';
+  if (lang === 'ja') return 'zh';
+}
+
 /** 注入给平台引擎的一次翻译请求。 */
 export interface SegmentTranslateRequest {
   onPartial?: (text: string) => void;
