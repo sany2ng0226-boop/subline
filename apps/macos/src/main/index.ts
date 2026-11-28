@@ -92,10 +92,12 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'subline-audio', privileges: {
 
 // A development preview must not reuse a running installation's settings or archives.
 const previewProfile = !app.isPackaged ? process.env['RT_PREVIEW_PROFILE'] : undefined;
+const conversationPreview = process.platform === 'darwin' &&
+  !!previewProfile && process.env['RT_CONVERSATION_PREVIEW'] === '1';
 if (previewProfile) {
   fs.mkdirSync(path.resolve(previewProfile), { recursive: true });
   app.setPath('userData', path.resolve(previewProfile));
-  app.setName('Subline Preview');
+  app.setName(conversationPreview ? 'Subline 对话' : 'Subline Preview');
 }
 
 // Keep each channel's profile (settings / archives / downloaded models) stable across the renames
@@ -263,9 +265,10 @@ function systemAudioAvailable(): boolean {
  * 与 preload 上报的 audioSources 保持一致（避免 UI 拿到本机不可用的 'system'）。
  */
 function effectiveSettings(s = loadSettings()): AppSettings {
-  if (process.platform === 'darwin' && s.faceToFace) {
+  if (process.platform === 'darwin' && (conversationPreview || s.faceToFace)) {
     return {
       ...s,
+      ...(conversationPreview ? { onboarded: true, faceToFace: true } : {}),
       audioSource: 'mic',
       asr: { language: 'auto', model: DEFAULT_ASR_MODEL_ID },
       translation: {
@@ -348,10 +351,10 @@ function installMenu(): void {
 
 function createWindow(): void {
   win = new BrowserWindow({
-    width: 1100,
-    height: 760,
+    width: conversationPreview ? 820 : 1100,
+    height: conversationPreview ? 670 : 760,
     show: !smokeReport,
-    title: app.isPackaged ? app.getName() : previewProfile ? 'Subline Preview' : 'Subline',
+    title: app.isPackaged || previewProfile ? app.getName() : 'Subline',
     ...(app.isPackaged ? {} : { icon: APP_ICON }),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
@@ -391,13 +394,16 @@ function createWindow(): void {
   win.on('closed', () => displaySleep.stop());
   win.on('close', (event) => quitFlow.handle(event));
   win.on('page-title-updated', (event) => {
-    if (app.isPackaged) event.preventDefault();
+    if (app.isPackaged || conversationPreview) event.preventDefault();
   });
   // 开发用 vite dev server，生产加载打包后的 HTML
   if (process.env['ELECTRON_RENDERER_URL']) {
-    win.loadURL(process.env['ELECTRON_RENDERER_URL']);
+    const url = new URL(process.env['ELECTRON_RENDERER_URL']);
+    if (conversationPreview) url.searchParams.set('conversation', '1');
+    win.loadURL(url.href);
   } else {
-    win.loadFile(path.join(__dirname, '../renderer/index.html'));
+    win.loadFile(path.join(__dirname, '../renderer/index.html'),
+      conversationPreview ? { query: { conversation: '1' } } : undefined);
   }
 }
 

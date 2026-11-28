@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import { ArrowDown } from '@lucide/vue';
+import { guardAsrLang } from '@rt/core';
 import type { TranscriptLine } from '../composables/useTranscription';
 import TranslatingDots from './TranslatingDots.vue';
 import { useCaptionAnnouncer } from '../composables/useCaptionAnnouncer';
@@ -17,13 +18,21 @@ const props = defineProps<{
   translateOn?: boolean;
   sourceLang?: string;
   targetLang?: string;
-  compact?: boolean;
+  conversation?: boolean;
   /** 读屏播报定稿字幕（设置「朗读字幕」） */
   announce?: boolean;
 }>();
 function textLang(value?: string): string | undefined {
-  return value === 'zh' ? 'zh-Hans' : value === 'auto' ? undefined : value;
+  return value === 'zh' ? 'zh-Hans' : value && value !== 'auto' ? value : undefined;
 }
+function languageLabel(lang?: string): string {
+  if (lang === 'zh') return '中文';
+  if (lang === 'ja') return '日本語';
+  return t('main.conversationSource');
+}
+const draftLang = computed(() => props.conversation && props.draft
+  ? guardAsrLang(props.draft.text, props.draft.lang ?? '')
+  : props.sourceLang);
 const { announcements } = useCaptionAnnouncer(() => props.lines, () => props.announce);
 const scroller = ref<HTMLElement | null>(null);
 const column = ref<HTMLElement | null>(null);
@@ -32,6 +41,7 @@ const rows = computed(() => props.draft ? [...props.lines, props.draft] : props.
 const stableText = computed(() => props.stablePartial && props.partial.startsWith(props.stablePartial)
   ? props.stablePartial : '');
 const visiblePartial = computed(() => {
+  if (props.conversation) return props.partial;
   const raw = Array.from(props.partial);
   // Delay only the tentative tail; allow later ASR corrections to replace any prefix.
   return raw.slice(0, Math.max(Array.from(stableText.value).length, raw.length - 2, 0)).join('');
@@ -88,11 +98,13 @@ const showJump = computed(() => !followEnd.value && rows.value.length > 0);
   <div class="relative flex min-h-0 flex-1 flex-col">
     <div
       ref="scroller"
-      :class="{ compact }"
+      :class="{ conversation }"
       class="relative flex-1 overflow-y-auto px-6 pb-16 pt-7 max-sm:px-4 max-sm:pb-32"
       @scroll="onScroll"
     >
-      <p v-if="emptyHint && !recording && !rows.length" class="empty-hint">{{ emptyHint }}</p>
+      <p v-if="emptyHint && !rows.length && (!recording || conversation)" class="empty-hint">
+        {{ conversation && recording ? t('main.conversationListening') : emptyHint }}
+      </p>
 
       <div ref="column" class="caption-column mx-auto w-full">
         <TransitionGroup name="caption" tag="div">
@@ -101,16 +113,22 @@ const showJump = computed(() => !followEnd.value && rows.value.length > 0);
             :key="line.displayId"
             :data-caption-id="line.displayId"
             class="caption-row"
-            :class="{ 'is-past': i < focusFrom }"
+            :class="{ 'is-past': i < focusFrom, 'is-draft': line === draft }"
           >
-            <time v-if="line.time" class="timeline-time">{{ line.time }}</time>
+            <time v-if="line.time && !conversation" class="timeline-time">{{ line.time }}</time>
             <div class="caption-body">
-              <div :lang="textLang(line === draft ? sourceLang : line.lang || sourceLang)" class="caption-source">
+              <div v-if="conversation" class="caption-label">
+                {{ languageLabel(line === draft ? draftLang : line.lang) }}
+                <span v-if="line === draft"> · {{ t('main.conversationRecognizing') }}</span>
+              </div>
+              <div :lang="textLang(line === draft ? draftLang : line.lang || sourceLang)" class="caption-source">
                 <!-- stablePartial 为 undefined 表示 iOS/Web 不提供稳定前缀元数据：草稿必须保持整段深色，不能去掉这层判断。 -->
                 <template v-if="line === draft"><span>{{ stableText }}</span><span :class="{ tentative: stablePartial !== undefined }">{{ tentativeText }}</span><span class="caret" aria-hidden="true" /></template>
                 <template v-else>{{ line.text }}</template>
               </div>
-              <div v-if="translateOn && line !== draft" :lang="textLang(line.translationLang || targetLang)" class="caption-translation">
+              <div v-if="translateOn && line !== draft && (!conversation || line.translation || line.translating || line.failed)"
+                :lang="textLang(line.translationLang || targetLang)" class="caption-translation">
+                <div v-if="conversation && line.translationLang" class="caption-label">{{ languageLabel(line.translationLang) }}</div>
                 <Transition name="tr" mode="out-in">
                   <span v-if="line.translation" key="text" :class="{ 'is-partial': line.translationPartial }">{{ line.translation }}</span>
                   <TranslatingDots v-else-if="line.translating" key="dots" class="tr-dots" />
@@ -137,9 +155,29 @@ const showJump = computed(() => !followEnd.value && rows.value.length > 0);
 </template>
 
 <style scoped>
-.compact { padding: 12px; }
-.compact .caption-row { flex-wrap: wrap; column-gap: 8px; row-gap: 0; padding-bottom: 16px; }
-.compact .caption-body { flex: 1 1 9rem; }
+.conversation { padding: clamp(14px, 4vw, 32px); }
+.conversation .caption-column { max-width: 720px; }
+.conversation .caption-row {
+  margin-bottom: 12px;
+  padding: 15px clamp(14px, 4vw, 26px);
+  background: var(--rt-surface);
+  border: 1px solid color-mix(in srgb, var(--rt-ink) 11%, transparent);
+  border-radius: 14px;
+}
+.conversation .caption-row.is-draft {
+  border-color: var(--rt-accent);
+  background: var(--rt-bg);
+}
+.conversation .caption-label { font-size: 0.75rem; line-height: 1.5; color: var(--rt-ink-3); }
+.conversation .caption-source { font-size: clamp(22px, 4vw, 30px); }
+.conversation .caption-translation {
+  margin-top: 9px;
+  padding: 0;
+  border: none;
+  font-size: clamp(26px, 5vw, 40px);
+  line-height: 1.4;
+}
+.conversation .empty-hint { font-size: 1rem; }
 .caption-column { max-width: calc(36 * (var(--transcript-size) + 7px)); }
 
 .caption-row { display: flex; gap: 12px; padding-bottom: 26px; }

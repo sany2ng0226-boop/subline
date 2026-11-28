@@ -33,7 +33,6 @@ import {
 } from '../composables/useTranscription';
 import AudioLevelMeter from '../components/AudioLevelMeter.vue';
 import TranscriptList from '../components/TranscriptList.vue';
-import FaceToFaceCaptions from '../components/FaceToFaceCaptions.vue';
 import ModelDownloadModal from '../components/ModelDownloadModal.vue';
 import StatusBanner from '../components/StatusBanner.vue';
 import {
@@ -51,6 +50,7 @@ import { fmtHourMinute } from '../utils/datetime';
 import { archiveErrorKey } from '../utils/archiveError';
 import { micDeniedDescKey, micSettingsOpener } from '../utils/micPermission';
 import { bridge } from '../bridge';
+import { isConversationWindow } from '../utils/window';
 
 const { t } = useI18n();
 const emit = defineEmits<{ 'open-settings': []; 'open-archive': [] }>();
@@ -59,6 +59,7 @@ declare const __INTERNAL_BUILD__: boolean;
 const internalBuild = typeof __INTERNAL_BUILD__ !== 'undefined' && __INTERNAL_BUILD__;
 const languageSaving = ref(false);
 const supportsFaceToFace = bridge().platform === 'macos';
+const conversationPreview = supportsFaceToFace && isConversationWindow();
 const faceToFace = computed(() => supportsFaceToFace && settings.value?.faceToFace === true);
 
 async function toggleFaceToFace(): Promise<void> {
@@ -562,7 +563,26 @@ function openMicSettings(): void {
 
 <template>
   <div class="flex h-full flex-col">
-    <header class="app-header">
+    <header v-if="conversationPreview" class="conversation-header">
+      <div>
+        <h1>{{ t('main.conversationTitle') }}</h1>
+        <p v-if="loadingSummary" role="status">{{ loadingSummary }}</p>
+        <p v-else-if="translationError" role="alert">{{ translationErrorDetail || t('status.transFailed') }}</p>
+        <p v-else>中文 <span aria-hidden="true">↔</span> 日本語</p>
+      </div>
+      <button
+        type="button"
+        class="record-btn"
+        :class="{ 'is-live': recording }"
+        :disabled="preparing || recordBusy || awaitingRecord || downloadModalOpen"
+        @click="onRecordClick"
+      >
+        <LoaderCircle v-if="recordBusy" :size="15" class="animate-spin" />
+        <span v-else class="record-glyph" aria-hidden="true" />
+        <span>{{ recording ? t('main.stop') : t('main.conversationStart') }}</span>
+      </button>
+    </header>
+    <header v-else class="app-header">
       <div class="flex-1" />
 
       <!-- 归档状态：有内容即「未归档」（点击归档，录音中锁定）；刚归档完显示时刻 -->
@@ -757,33 +777,22 @@ function openMicSettings(): void {
       </div>
     </div>
 
-    <face-to-face-captions
-      v-if="faceToFace"
-      :lines="lines"
-      :partial="partial"
-      :stable-partial="stablePartial"
-      :draft="draftLine"
-      :recording="recording"
-      :translate-on="translateOn"
-      :target-lang="settings?.translation.targetLang ?? settings?.nativeLang"
-      :announce="settings?.announceCaptions"
-    />
     <transcript-list
-      v-else
+      :conversation="faceToFace"
       :lines="lines"
       :partial="partial"
       :stable-partial="stablePartial"
       :draft="draftLine"
       :recording="recording"
-      :empty-hint="t('main.emptyHint')"
+      :empty-hint="t(faceToFace ? 'main.conversationHint' : 'main.emptyHint')"
       :translate-on="translateOn"
       :source-lang="settings?.asr.language"
-      :target-lang="settings?.translation.targetLang ?? settings?.nativeLang"
+      :target-lang="faceToFace ? undefined : settings?.translation.targetLang ?? settings?.nativeLang"
       :announce="settings?.announceCaptions"
     />
 
     <!-- 停止录音后的未归档提示：不挡操作，可稍后再归档 -->
-    <div v-if="showStopNotice" class="stop-notice" role="status">
+    <div v-if="showStopNotice && !conversationPreview" class="stop-notice" role="status">
       <span class="min-w-0 truncate">{{ t('main.stopNotice') }}</span>
       <div class="flex shrink-0 items-center gap-4">
         <n-button text size="small" @click="stopNoticeOpen = false">{{ t('main.later') }}</n-button>
@@ -937,7 +946,7 @@ function openMicSettings(): void {
     </n-modal>
 
     <!-- bottom 计入 safe-area，避开 Home 指示条 -->
-    <n-tooltip>
+    <n-tooltip v-if="!conversationPreview">
       <template #trigger>
         <button
           class="fixed left-1/2 z-20 flex h-16 w-16 -translate-x-1/2 items-center justify-center rounded-full shadow-lg transition-colors disabled:opacity-40 sm:hidden"
@@ -957,6 +966,18 @@ function openMicSettings(): void {
 </template>
 
 <style scoped>
+.conversation-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  gap: 16px;
+  padding: 18px clamp(18px, 5vw, 42px);
+  border-bottom: 1px solid color-mix(in srgb, var(--rt-ink) 12%, transparent);
+}
+.conversation-header h1 { font-size: 1.2rem; font-weight: 650; margin: 0; }
+.conversation-header p { color: var(--rt-ink-3); font-size: 0.85rem; margin: 4px 0 0; }
+.conversation-header button { flex: none; }
 .app-header {
   display: flex;
   align-items: center;
