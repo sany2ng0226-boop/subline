@@ -16,6 +16,7 @@ export interface NativeTranslationReference {
 export interface SegmentPayload {
   nativeTranslation?: NativeTranslationReference;
   recordingId?: string;
+  translationLang?: UiLang;
   /** 段序号，译文异步回来时用它对应到正确的行 */
   id: number;
   text: string;
@@ -52,6 +53,7 @@ export interface TranslationPayload {
 /** 说话过程中实时更新的部分识别结果，text 为空表示清除 */
 export interface PartialPayload {
   text: string;
+  lang?: string;
   /** Display-only confirmed prefix; may be revised by later recognition. */
   stableText?: string;
 }
@@ -193,6 +195,7 @@ export interface ModelInfo {
 export interface ArchiveLine {
   nativeTranslation?: NativeTranslationReference;
   lang?: string;
+  translationLang?: UiLang;
   /** Offset in seconds into this recording, excluding pauses between captures. */
   audio?: { recordingId: string; start: number; duration: number };
   /** Local HH:MM:SS, captured when transcribing; absent in legacy archives. */
@@ -278,6 +281,7 @@ export interface AppSettings {
   asr: AsrSettings;
   /** 音频采集来源 */
   audioSource: AudioSource;
+  faceToFace?: boolean;
   translation: TranslationSettings;
   /** 读屏播报：定稿原文与译文经 aria-live 播报（默认关） */
   announceCaptions: boolean;

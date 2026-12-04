@@ -105,6 +105,7 @@ export function withDefaults(raw: unknown, defaults: AppSettings): AppSettings {
     asr: { language: asrLang, model },
     audioSource:
       s.audioSource === 'mic' || s.audioSource === 'system' ? s.audioSource : d.audioSource,
+    ...(s.faceToFace === true ? { faceToFace: true } : {}),
     announceCaptions: typeof s.announceCaptions === 'boolean' ? s.announceCaptions : d.announceCaptions,
     translation: {
       // 旧设置的目标来自其原界面语言，不能被当前设备的默认语言覆盖。

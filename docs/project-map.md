@@ -23,7 +23,7 @@ Subline 的源码仓库（仓库名与 npm 包名仍沿用 realtime-translator /
 1. `@rt/ui` 调用注入的 `AppBridge.startPipeline()`。
 2. 宿主按平台采集音频：macOS 在渲染层采集后经 IPC 传给主进程，Web 用 AudioWorklet 传给 ASR Worker，iOS 在原生插件内采集。
 3. macOS 和 Web 将音频送入 `@rt/core` 的共享转写管线，分别在 utility process 和 WASM Worker 中执行 VAD 与 ASR；iOS 原生插件在自身 ASR 队列中执行对应的 VAD、部分识别与定稿。
-4. macOS 在识别后使用 `packages/core/src/asr/sentence-assembler.ts` 按规则合并文字片段，不注入模型切句判断器；默认启用日语短谓语句提前提交，等待上限为 12 秒、累计音频上限为 14 秒，不改变 ASR 识别窗口或翻译模型。部分文本与合并后的定稿段经 `AppBridge` 事件返回 `@rt/ui`。Web 与 iOS 直接发布自身管线的定稿段；UI 将定稿段追加为对话行。
+4. macOS 普通模式在识别后使用 `packages/core/src/asr/sentence-assembler.ts` 按规则合并文字片段，不注入模型切句判断器；默认启用日语短谓语句提前提交，等待上限为 12 秒、累计音频上限为 14 秒，不改变 ASR 识别窗口或翻译模型。部分文本与合并后的定稿段经 `AppBridge` 事件返回 `@rt/ui`。macOS 面对面模式、Web 与 iOS 直接发布各自管线的定稿段；UI 将定稿段追加为对话行。
 
 ### 停录、恢复与退出
 
@@ -40,11 +40,12 @@ Subline 的源码仓库（仓库名与 npm 包名仍沿用 realtime-translator /
 ### 部分识别与字幕显示
 
 - `packages/core/src/types.ts` 的 `PartialPayload.stableText` 是可选的已确认显示前缀。共享转写管线在实时识别时从 `committedDone + committedInWindow` 生成它；音频块更新时只使用 `committedDone`。后续识别重基仍可修改前缀，它不构成不可变文本的承诺。
-- macOS 宿主把合句器中待提交文字与识别器稳定前缀合并，经部分识别事件发送给 UI；定稿事件使 UI 原位确认当前临时字幕行，并清空部分识别状态，不再把刚定稿全文短暂写回。Web 的 ASR Worker 消息和 iOS 原生桥目前未提供稳定前缀元数据。
+- macOS 普通模式把合句器中待提交文字与识别器稳定前缀合并，经部分识别事件连同可用的语种发送给 UI。面对面模式直接发送识别器的临时字幕及暂定语种。定稿事件使 UI 原位确认当前临时字幕行，并清空部分识别状态，不再把刚定稿全文短暂写回。Web 的 ASR Worker 消息和 iOS 原生桥目前未提供稳定前缀元数据。
 - `packages/ui/src/composables/useTranscription.ts` 将临时行保存在独立的 `draftLine` ref，定稿行保存在 `lines`；临时行不参与归档或翻译。首次部分识别创建带稳定 `displayId` 的行，后续部分识别修改它；定稿通过 `Object.assign` 更新同一对象后放入 `lines`，再清空 `draftLine`。无部分识别的定稿也分配 `displayId`；译文仍按宿主段 ID 回填原行。停止录音等待宿主提交剩余文字后清除临时行，清屏同时清除临时行。
 - `stablePartial` 经 `MainScreen.vue` 传入 `components/TranscriptList.vue`。只有它与当前全文前缀匹配时，UI 才将前缀深色展示，其余尾部稍浅色；不匹配时全段浅色。缺少元数据时保留 `undefined`，让 iOS/Web 兼容原有的整段深色外观，不将其伪装为已确认前缀。
-- `TranscriptList.vue` 将已定稿行与临时行合成按时间正序的单一字幕流，并以 `displayId` 作为 Vue key；同一句从临时状态、定稿到翻译回填持续使用同一个 `article`，不再分设临时框、最新定稿框和历史区，也不使用文本框内部滚动。新行与译文的过渡只改 opacity。
-- `MainScreen.vue` 将识别语言与独立翻译目标（`translation.targetLang`，旧值回退 `nativeLang`）作为 `sourceLang` / `targetLang` 传入 `TranscriptList.vue`；定稿行在 `useTranscription.ts` 中保留段的 `lang`，显示时优先于识别语言设置。组件将 `zh` 标注为 `zh-Hans`，按 `:lang()` 为日语优先指定 Hiragino Sans、简体中文优先指定 PingFang SC；`auto` 不生成具体语言标注。译文标注采用当前目标语言，不随界面语言改变；当前应用使用固定翻译目标，不启用会话反向翻译。
+- `TranscriptList.vue` 将已定稿行与临时行合成按时间正序的单一字幕流，并以 `displayId` 作为 Vue key。同一句从临时状态、定稿到翻译回填持续使用同一个 `article`。普通字幕与面对面卡片都在各自的单一列表内滚动，新行与译文的过渡只改 opacity。
+- `MainScreen.vue` 将识别语言与独立翻译目标（`translation.targetLang`，旧值回退 `nativeLang`）作为 `sourceLang` / `targetLang` 传入 `TranscriptList.vue`；定稿行在 `useTranscription.ts` 中保留段的 `lang`，显示时优先于识别语言设置。组件将 `zh` 标注为 `zh-Hans`，按 `:lang()` 为日语优先指定 Hiragino Sans、简体中文优先指定 PingFang SC；`auto` 不生成具体语言标注。普通字幕的译文标注采用当前目标语言，面对面字幕的标注优先采用各行的 `translationLang`。
+- macOS 面对面模式通过 `MainScreen.vue` 开启 `TranscriptList.vue` 的 `conversation` 显示。每个发言片段使用一张带语言标签的卡片，同卡保留识别中的原文及后续回填的译文。中日以外的语种同样加入时间线，显示原文。`useTranscription.ts` 维持统一的时间顺序，归档与恢复快照保留每行的译文语种。外部行为见[面对面模式](product/experience.md#面对面模式macos)。
 - `useTranscription.ts` 在管线确认启动后记录 `recordStartEpoch`，将 `Segment.start` 的会话相对秒数换算为本地 `HH:MM:SS`；临时句先以首次文字到达时刻显示，定稿时替换为片段开始时间。格式化复用 `utils/datetime.ts` 的 `fmtClock`，归档快照保留已格式化的墙钟字符串，不保存或显示经过时长。
 - `TranscriptList.vue` 在实时行左侧渲染 `<time>`；归档详情共用的 `ConversationLine.vue` 使用同一 `timeline-time` 类。`styles.css` 将时间列设为固定 `8ch`、等宽数字及 `--rt-ink-3` 颜色；该 token 在明暗主题的背景与表面上均由 `tokens.test.ts` 守护至少 4.5:1 的对比度。`ArchiveLine.time` 可选，两组件在缺失或空值时省略时间列；不迁移旧记录，也不生成缺失的时间。
 - 字幕排版（字号、颜色层级、间距、草稿光标与淡入）由 `TranscriptList.vue` 的 scoped CSS 管理，颜色取自 `styles.css` 的 `--rt-*` 主题变量；实时和归档译文均有缩进与 2 像素左强调线，并遵循现有字号设置。外部规则见[开始一次转写](product/experience.md#开始一次转写)。
@@ -53,7 +54,7 @@ Subline 的源码仓库（仓库名与 npm 包名仍沿用 realtime-translator /
 ### 翻译
 
 1. 宿主在定稿段到达时调用 `packages/core/src/translation/segment-translation.ts` 的共享编排。
-2. macOS、Web 与 iOS 宿主显式传入 `translation.targetLang`（兼容回退 `nativeLang`），共享编排按该目标决定跳过、字形归一化或发起翻译；源语言等于目标时不会反向翻译。只有未传 `targetLang` 的旧核心调用仍按母语、识别语言和会话内最近外语执行兼容规则。
+2. 普通模式下，宿主显式传入 `translation.targetLang`（兼容回退 `nativeLang`），共享编排按该目标决定跳过、字形归一化或发起翻译。macOS 面对面模式下，主进程先用字形护栏校正语种，再为定稿标注 `translationLang`。中文发起中译日，日文发起日译中，其他语种仅转写。未传 `targetLang` 的旧核心调用按母语、识别语言和会话内最近外语执行兼容规则。
 3. macOS 仅在 `cloud` API 引擎下将 `packages/core/src/translation/context.ts` 的有限原文上下文传入共享编排：同语言对最近两段、每段最多 400 字符，会话与配置变化由主进程重置。应用内 Hy-MT2 只接收当前段，不附带此前原文。宿主执行具体引擎：macOS 将应用内 Hy-MT2 7B、M2M-100/API 请求放在纯 Node 子进程，Web 用 Transformers.js Worker 或直接调云端，iOS 调 Apple Translation 或直接调云端。
 4. macOS 主进程在发送翻译 IPC 前通过 `apps/macos/src/main/translation/request-queue.ts` 调度请求，负责并发、等待容量、排队过期及配置变更时的等待取消；具体限制与行级降级见[翻译规则](product/experience.md#翻译规则)。翻译子进程仍负责具体推理，ASR 定稿路径不等待翻译队列完成。
 5. pending、部分译文、成功或失败事件按段 ID 回到 UI 的原文行；共享编排负责部分译文的目标字形归一化，并忽略请求结束后的迟到更新。macOS 通过翻译子进程 IPC 回传应用内及本机 API Hy-MT2 7B 的流式结果；`packages/core/src/translation/translation-stream.ts` 负责读取 OpenAI 兼容 SSE，部分结果不结束队列请求。Web 与 iOS 未订阅部分回填，保持完整结果路径。流式显示与失败契约见[翻译规则](product/experience.md#翻译规则)。
@@ -63,6 +64,7 @@ Subline 的源码仓库（仓库名与 npm 包名仍沿用 realtime-translator /
 
 ### 设置、模型与归档
 
+- macOS 主进程的 `effectiveSettings()` 按 `faceToFace` 临时应用麦克风、SenseVoice 自动识别及启用的本地翻译，普通模式的配置保存在原字段中，退出后重新生效。
 - `packages/ui/src/screens/SettingsScreen.vue` 将识别语言与翻译目标置于单页顶部，随后展示识别模型与翻译模型；`GeneralSection.vue` 放入“外观与辅助”折叠区，界面语言与翻译目标分别保存。新模型选择交互的安装与发布状态以仓库 README 和实际验收为准。
 - `components/settings/ModelPicker.vue` 统一两类模型的选择、状态、下载确认、进度、取消、重试和确认删除；`model-picker.ts` 将注册表选项与宿主模型快照合成行，仅已下载的本地模型可选，没有 `modelId` 的“不翻译”／API／系统翻译选项不受下载门槛限制。下载只启动后台任务，不发选择变更，完成后需用户再选；取消不改变当前模型。录音、启停或装载模型时禁止切换与删除；状态查询或操作失败就地显示错误与重试。独立的 `ModelsSection.vue` 与模型管理入口已移除。
 - `TranslationSection.vue` 将关闭、具体本地模型／系统翻译和 API 服务映射到统一 `ModelPicker`，仅选择 API 时展开连接字段。`composables/useModels.ts` 共享模型状态快照、合并并发探测，并在下载完成／失败／取消后刷新；删除或取消由调用处补充刷新。模型质量徽章读取 `model-registry.ts` 的 `tier` 元数据。
@@ -92,6 +94,7 @@ Subline 的源码仓库（仓库名与 npm 包名仍沿用 realtime-translator /
 - macOS 标准打包脚本使用 electron-builder 25.1.8：签名使用本机 Keychain 身份，`CSC_NAME` 不含 `Developer ID Application:` 前缀；`electron-builder.yml` 保持 `mac.notarize` 未设置，提供 `APPLE_KEYCHAIN_PROFILE` 等受支持的完整凭据时，签名后自动提交公证，再生成 DMG；无公证凭据时跳过提交。手动公证仍可独立执行，具体凭据选择及覆盖规则见 `docs/release/notarize.md`。发布前验证最终分发应用的签名、stapler 和 Gatekeeper 结果；DMG 独立签名／公证属于额外步骤，不能仅由 app 的票据推断。公开 beta.7 的应用与 DMG 已分别签名、公证 `Accepted`、附票并通过 Gatekeeper 检查。私钥与认证信息不进入仓库。
 - `apps/macos/scripts/package-mac.mjs` 从根版本号构建两个渠道：默认生成 `Subline.app`，包名 `realtime-translator`、appId `io.github.sany2ng0226.classroomtranslator`；`pnpm --filter @rt/macos dist:preview` 使用 `--preview` 生成 `Subline Internal.app`，包名 `realtime-translator-internal`、appId `io.github.sany2ng0226.classroomtranslator.preview`，默认输出 `apps/macos/release-preview/mac-arm64`。`RT_RELEASE_DIR` 可覆盖产物目录。打包先构建工作区，再用遵循锁文件的 `pnpm deploy` 导出自包含副本；`pnpm-workspace.yaml` 的 `injectWorkspacePackages` 与 `syncInjectedDepsAfterScripts` 保证副本带入构建后的工作区包。命令不安装或发布；签名及自动公证是否执行取决于本机身份和注入的凭据。公开渠道已提供 beta.7 预发布版；Internal 保持独立验收，不代表 GA 正式发布。
 - `apps/macos/src/main/index.ts` 的 `LEGACY_PROFILE_DIRS` 把打包后的应用名映射到旧数据目录：Subline Internal（及更早的 Realtime Translator Internal）用 `Application Support/Classroom Translator Internal`，Subline（及 Realtime Translator）用 `Application Support/Classroom Translator`，两者分离；未打包且设置 `RT_PREVIEW_PROFILE` 时改用该目录并以 Subline Preview 命名。设置、归档及 `models` 缓存随各自目录隔离。打包窗口使用 `app.getName()` 显示渠道名，并拦截页面标题更新以保持窗口标识。
+- 未打包的 macOS 开发环境同时设置 `RT_PREVIEW_PROFILE` 与 `RT_CONVERSATION_PREVIEW=1` 时，`index.ts` 将该窗口命名为 Subline 对话，启用面对面配置并在渲染窗口传入 `conversation=1`。`MainScreen.vue` 据此显示对话预览顶栏，复用常规面对面模式的录音与卡片界面。
 - `package-mac.mjs --preview` 构建时设置 `RT_INTERNAL_BUILD=1`，由 `apps/macos/electron.vite.config.ts` 注入 `__INTERNAL_BUILD__`。`packages/ui/src/screens/MainScreen.vue` 仅在内部构建展示主要语言下拉，复用 `saveSettings` 保存 `asr.language`，并按平台和语言校验当前模型、必要时回退 `DEFAULT_ASR_MODEL_ID`。默认稳定构建关闭此入口；入口锁定遵循录音启停和保存状态。
 - `.github/workflows/ci.yml` 在 PR、`main` 分支推送和手动触发时执行 core 单元测试、字幕身份、macOS 翻译队列与阶段延迟记账回归测试、三端类型检查，并校验 iOS 生成的模型清单未与注册表漂移。Pages 变更探测和部署均要求仓库变量 `ENABLE_PAGES=true`；未设置时仅执行质量门禁。启用后，门禁通过的 `main` 推送仅在 Web 相关变更时部署，手动触发则直接进入部署流程。
 

@@ -50,6 +50,7 @@ import { fmtHourMinute } from '../utils/datetime';
 import { archiveErrorKey } from '../utils/archiveError';
 import { micDeniedDescKey, micSettingsOpener } from '../utils/micPermission';
 import { bridge } from '../bridge';
+import { isConversationWindow } from '../utils/window';
 
 const { t } = useI18n();
 const emit = defineEmits<{ 'open-settings': []; 'open-archive': [] }>();
@@ -57,13 +58,29 @@ const emit = defineEmits<{ 'open-settings': []; 'open-archive': [] }>();
 declare const __INTERNAL_BUILD__: boolean;
 const internalBuild = typeof __INTERNAL_BUILD__ !== 'undefined' && __INTERNAL_BUILD__;
 const languageSaving = ref(false);
+const supportsFaceToFace = bridge().platform === 'macos';
+const conversationPreview = supportsFaceToFace && isConversationWindow();
+const faceToFace = computed(() => supportsFaceToFace && settings.value?.faceToFace === true);
+
+async function toggleFaceToFace(): Promise<void> {
+  const current = settings.value;
+  if (!current || headerLocked.value || preparing.value || awaitingRecord.value) return;
+  languageSaving.value = true;
+  try {
+    await saveSettings({ faceToFace: !faceToFace.value });
+  } catch (error) {
+    errorText.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    languageSaving.value = false;
+  }
+}
 const primaryLanguageOptions = computed(() => [
   { label: t('settings.asrLanguageAuto'), value: 'auto' },
   ...UI_LANGS.map((lang) => ({ label: LANG_LABELS[lang], value: lang })),
 ]);
 async function selectPrimaryLanguage(language: AsrLang): Promise<void> {
   const current = settings.value;
-  if (!current || headerLocked.value || current.asr.language === language) return;
+  if (!current || faceToFace.value || headerLocked.value || current.asr.language === language) return;
   languageSaving.value = true;
   try {
     const compatible = asrModelsFor(language, bridge().platform).some((model) => model.id === current.asr.model);
@@ -275,7 +292,7 @@ const audioSourceTitle = computed(() =>
 );
 function toggleAudioSource(): void {
   const s = settings.value;
-  if (!s || headerLocked.value) return;
+  if (!s || headerLocked.value || faceToFace.value) return;
   void saveSettings({ audioSource: s.audioSource === 'system' ? 'mic' : 'system' });
 }
 
@@ -291,7 +308,7 @@ const mobileMenuOptions = computed<DropdownMixedOption[]>(() => [
           key: 'audio-source',
           label: audioSourceTitle.value,
           icon: () => h(settings.value?.audioSource === 'system' ? MonitorSpeaker : Mic, { size: 16 }),
-          disabled: headerLocked.value,
+          disabled: headerLocked.value || faceToFace.value,
         },
         { type: 'divider', key: 'd0' },
       ] satisfies DropdownMixedOption[])
@@ -546,7 +563,26 @@ function openMicSettings(): void {
 
 <template>
   <div class="flex h-full flex-col">
-    <header class="app-header">
+    <header v-if="conversationPreview" class="conversation-header">
+      <div>
+        <h1>{{ t('main.conversationTitle') }}</h1>
+        <p v-if="loadingSummary" role="status">{{ loadingSummary }}</p>
+        <p v-else-if="translationError" role="alert">{{ translationErrorDetail || t('status.transFailed') }}</p>
+        <p v-else>中文 <span aria-hidden="true">↔</span> 日本語</p>
+      </div>
+      <button
+        type="button"
+        class="record-btn"
+        :class="{ 'is-live': recording }"
+        :disabled="preparing || recordBusy || awaitingRecord || downloadModalOpen"
+        @click="onRecordClick"
+      >
+        <LoaderCircle v-if="recordBusy" :size="15" class="animate-spin" />
+        <span v-else class="record-glyph" aria-hidden="true" />
+        <span>{{ recording ? t('main.stop') : t('main.conversationStart') }}</span>
+      </button>
+    </header>
+    <header v-else class="app-header">
       <div class="flex-1" />
 
       <!-- 归档状态：有内容即「未归档」（点击归档，录音中锁定）；刚归档完显示时刻 -->
@@ -581,9 +617,17 @@ function openMicSettings(): void {
         {{ translationNotice || t('status.localPrivate') }}
       </n-tooltip>
 
+      <n-button
+        v-if="supportsFaceToFace"
+        size="small"
+        :type="faceToFace ? 'primary' : 'default'"
+        :aria-pressed="faceToFace"
+        :disabled="headerLocked || preparing || awaitingRecord || translationSaving"
+        @click="toggleFaceToFace"
+      >{{ t('main.faceToFace') }}</n-button>
       <n-switch
         :value="translateOn"
-        :disabled="translationSaving || (recording && bridge().platform !== 'macos') || recordBusy || awaitingRecord || downloadModalOpen"
+        :disabled="faceToFace || translationSaving || (recording && bridge().platform !== 'macos') || recordBusy || awaitingRecord || downloadModalOpen"
         :aria-label="t('settings.translationSection')"
         @update:value="toggleTranslation"
       >
@@ -661,7 +705,7 @@ function openMicSettings(): void {
                 quaternary
                 circle
                 size="small"
-                :disabled="headerLocked"
+                :disabled="headerLocked || faceToFace"
                 :aria-label="audioSourceTitle"
                 @click="toggleAudioSource"
               >
@@ -682,7 +726,7 @@ function openMicSettings(): void {
           :aria-label="t('main.primaryLanguage')"
           :value="settings.asr.language"
           :options="primaryLanguageOptions"
-          :disabled="headerLocked || preparing || awaitingRecord"
+          :disabled="headerLocked || preparing || awaitingRecord || faceToFace"
           @update:value="selectPrimaryLanguage"
         />
         <button
@@ -734,20 +778,21 @@ function openMicSettings(): void {
     </div>
 
     <transcript-list
+      :conversation="faceToFace"
       :lines="lines"
       :partial="partial"
       :stable-partial="stablePartial"
       :draft="draftLine"
       :recording="recording"
-      :empty-hint="t('main.emptyHint')"
+      :empty-hint="t(faceToFace ? 'main.conversationHint' : 'main.emptyHint')"
       :translate-on="translateOn"
       :source-lang="settings?.asr.language"
-      :target-lang="settings?.translation.targetLang ?? settings?.nativeLang"
+      :target-lang="faceToFace ? undefined : settings?.translation.targetLang ?? settings?.nativeLang"
       :announce="settings?.announceCaptions"
     />
 
     <!-- 停止录音后的未归档提示：不挡操作，可稍后再归档 -->
-    <div v-if="showStopNotice" class="stop-notice" role="status">
+    <div v-if="showStopNotice && !conversationPreview" class="stop-notice" role="status">
       <span class="min-w-0 truncate">{{ t('main.stopNotice') }}</span>
       <div class="flex shrink-0 items-center gap-4">
         <n-button text size="small" @click="stopNoticeOpen = false">{{ t('main.later') }}</n-button>
@@ -901,7 +946,7 @@ function openMicSettings(): void {
     </n-modal>
 
     <!-- bottom 计入 safe-area，避开 Home 指示条 -->
-    <n-tooltip>
+    <n-tooltip v-if="!conversationPreview">
       <template #trigger>
         <button
           class="fixed left-1/2 z-20 flex h-16 w-16 -translate-x-1/2 items-center justify-center rounded-full shadow-lg transition-colors disabled:opacity-40 sm:hidden"
@@ -921,6 +966,18 @@ function openMicSettings(): void {
 </template>
 
 <style scoped>
+.conversation-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  gap: 16px;
+  padding: 18px clamp(18px, 5vw, 42px);
+  border-bottom: 1px solid color-mix(in srgb, var(--rt-ink) 12%, transparent);
+}
+.conversation-header h1 { font-size: 1.2rem; font-weight: 650; margin: 0; }
+.conversation-header p { color: var(--rt-ink-3); font-size: 0.85rem; margin: 4px 0 0; }
+.conversation-header button { flex: none; }
 .app-header {
   display: flex;
   align-items: center;

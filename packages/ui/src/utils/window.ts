@@ -5,3 +5,7 @@
 export function isOverlayWindow(): boolean {
   return typeof location !== 'undefined' && location.hash === '#overlay';
 }
+
+export function isConversationWindow(): boolean {
+  return typeof location !== 'undefined' && new URLSearchParams(location.search).get('conversation') === '1';
+}

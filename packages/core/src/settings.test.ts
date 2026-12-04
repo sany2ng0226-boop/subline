@@ -252,3 +252,12 @@ describe('independent translation target', () => {
     expect(reloaded.translation).toMatchObject({ enabled: true, targetLang: 'ja' });
   });
 });
+
+it('round trips face-to-face separately from the ordinary capture and translation settings', () => {
+  const normal = mergeSettings(makeDefaults([]), {
+    audioSource: 'system', asr: { language: 'ja' }, translation: { engine: 'cloud', targetLang: 'ko' },
+  });
+  const active = mergeSettings(normal, { faceToFace: true });
+  expect(active).toEqual({ ...normal, faceToFace: true });
+  expect(mergeSettings(active, { faceToFace: false })).toEqual(normal);
+});
